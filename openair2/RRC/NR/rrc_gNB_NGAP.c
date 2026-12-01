@@ -952,6 +952,12 @@ static void nr_rrc_send_e1_after_qos_update(gNB_RRC_UE_t *UE,
   // Find or create PDU session entry in e1_req
   pdu_session_to_mod_t *pdu_mod = find_or_add_pdu_session_mod(e1_req, dst->pdusession_id);
 
+  // DRBs no longer referenced by any QoS flow. They are removed from UE->drbs only after the
+  // loop: removing an element while iterating over the array shifts the elements behind it, so
+  // the loop would read a moved or cleared entry (DRB ID 0) and skip the next DRB.
+  int drbs_to_remove[MAX_DRBS_PER_UE];
+  int n_drbs_to_remove = 0;
+
   // Check if any remaining QoS for this PDU session still references the same DRB
   FOR_EACH_SEQ_ARR (drb_t *, drb, &UE->drbs) {
     if (drb->pdusession_id != dst->pdusession_id)
@@ -964,17 +970,8 @@ static void nr_rrc_send_e1_after_qos_update(gNB_RRC_UE_t *UE,
       }
     }
     if (!drb_still_used) {
-      if (nr_rrc_remove_drb_by_id(&UE->drbs, drb->drb_id)) {
-        LOG_I(NR_RRC,
-              "UE %d: removed DRB ID %d for PDU session %d (no remaining QoS flows mapped)\n",
-              UE->rrc_ue_id,
-              drb->drb_id,
-              dst->pdusession_id);
-      }
-      // Add DRB to remove directly to e1_req
-      DevAssert(pdu_mod->n_drb_to_remove < E1AP_MAX_NUM_DRBS);
-      drb_to_remove_t *rem = &pdu_mod->drbs_to_remove[pdu_mod->n_drb_to_remove++];
-      rem->id = drb->drb_id;
+      DevAssert(n_drbs_to_remove < MAX_DRBS_PER_UE);
+      drbs_to_remove[n_drbs_to_remove++] = drb->drb_id;
       continue;
     }
 
@@ -992,6 +989,21 @@ static void nr_rrc_send_e1_after_qos_update(gNB_RRC_UE_t *UE,
       if (!found)
         find_or_add_e1_drb_mod(pdu_mod, drb->drb_id, dst);
     }
+  }
+
+  for (int i = 0; i < n_drbs_to_remove; ++i) {
+    const int drb_id = drbs_to_remove[i];
+    if (nr_rrc_remove_drb_by_id(&UE->drbs, drb_id)) {
+      LOG_I(NR_RRC,
+            "UE %d: removed DRB ID %d for PDU session %d (no remaining QoS flows mapped)\n",
+            UE->rrc_ue_id,
+            drb_id,
+            dst->pdusession_id);
+    }
+    // Add DRB to remove directly to e1_req
+    DevAssert(pdu_mod->n_drb_to_remove < E1AP_MAX_NUM_DRBS);
+    drb_to_remove_t *rem = &pdu_mod->drbs_to_remove[pdu_mod->n_drb_to_remove++];
+    rem->id = drb_id;
   }
 }
 
